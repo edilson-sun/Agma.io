@@ -1,54 +1,19 @@
-# Órbita Arena — v0.2
-Prototipo original de un servidor privado de juego multijugador. No se conecta a servicios de terceros ni reutiliza sus clientes, protocolos o recursos. El servidor es dueño del estado de la partida.
+# Órbita Arena v0.4
+Juego de células de plasma original, multijugador, autoritativo mediante WebSocket propio. Independiente de juegos de terceros.
 
-## Probar en Windows
-1. Instala Python 3.11+ con el instalador oficial y su lanzador `py`.
-2. Extrae el ZIP en una carpeta.
-3. Ejecuta `iniciar-windows.bat`. La primera vez requiere Internet para instalar aiohttp.
-4. Abre http://127.0.0.1:8080 en Chrome. Abre otra pestaña e ingresa otro nombre para comprobar que los dos jugadores comparten el mapa.
-5. Usa WASD o las flechas para moverte, y Espacio para activar el impulso. En teléfono, arrastra en el mapa y pulsa Impulso.
-6. Para detener el servidor, pulsa Ctrl+C en la consola.
+## Jugar
+- Ratón, WASD o flechas; en pantallas táctiles, arrastra.
+- Espacio: dividir; E: expulsar masa; 1–4: impulso, escudo, imán y pulso.
+- Las partículas dan masa y monedas; compra habilidades en Inventario. Las células vuelven a reunirse al finalizar su temporizador.
+- Las esporas dividen células grandes y los portales conectan dos ubicaciones. Equipos Aurora, Ocaso y Nova (sin absorción entre compañeros).
+- Chat público, clasificación y minimapa. El navegador nunca determina la masa, inventario ni monedas.
 
-También puedes hacerlo manualmente: abre la terminal en la carpeta, ejecuta `py -3 -m venv .venv`, `.venv\Scripts\python.exe -m pip install -r requirements.txt` y `.venv\Scripts\python.exe server.py`.
+## Ejecutar
+Python 3.11+, instala `pip install -r requirements.txt`, ejecuta `python server.py` o usa iniciar-windows.bat. Abre http://127.0.0.1:8080. Pruebas: `python -m unittest discover -s tests -v`.
 
-## Configuración
-Variables de entorno (antes de arrancar):
-- HOST = 127.0.0.1 por defecto. Para pruebas LAN: 0.0.0.0.
-- PORT = 8080.
-- BOTS = 4, entre 0 y 12.
-- ROOM_CODE = vacío por defecto; configura una clave si quieres controlar quién entra.
-- PUBLIC_ORIGIN = origen HTTPS exacto del dominio cuando haya proxy (p. ej., https://juego.ejemplo.com).
+## Administración
+Configura ADMIN_TOKEN como secreto del entorno y abre /admin. Administra acceso, registro, bans, expulsiones, grants de masa, monedas, poderes, ventajas ilimitadas, tamaño inicial, velocidad, equipos, chat, portales y esporas. Las monedas únicamente se usan dentro del juego; no tienen valor monetario ni compras con dinero real.
 
-Ejemplo PowerShell para jugar en red local privada:
-```powershell
-$env:HOST="0.0.0.0"
-$env:ROOM_CODE="mi-codigo-de-prueba"
-.venv\Scripts\python.exe server.py
-```
-En el mismo dispositivo, abre http://127.0.0.1:8080. Otro dispositivo de tu misma red puede abrir http://IP-LOCAL-DEL-PC:8080. Si Windows pregunta, solo permite redes privadas de confianza. No abras puertos del router para esta prueba.
+Variables: HOST (127.0.0.1; en Render 0.0.0.0), PORT (8080 o asignado por Render), ROOM_CODE (opcional), PUBLIC_ORIGIN (origen exacto HTTPS; se usa RENDER_EXTERNAL_URL si existe), BOTS (4, 0–12), DATA_PATH (por defecto arena.sqlite3), ADMIN_TOKEN (secreto). Cuentas, contraseñas scrypt con salt, inventario, monedas y configuración guardados en SQLite local cada 15 segundos y al administrar/conectar/desconectar. El estado de la partida se reinicia al arrancar. El plan gratuito de Render tiene almacenamiento efímero; las cuentas y reglas pueden perderse al reiniciar/reimplementar. Para durabilidad real necesitas almacenamiento persistente externo. No incluyas archivos SQLite ni secretos en GitHub.
 
-## Próxima fase: dominio
-Para jugar fuera de la red local, se necesita un host que ejecute Python de forma persistente, permita conexiones WebSocket y sirva HTTPS. El dominio es únicamente el nombre: DNS lo dirige al host y un proxy HTTPS gestiona las conexiones web y WSS. El mismo servidor sirve la página y /ws. Establece ROOM_CODE y PUBLIC_ORIGIN, usa una clave robusta y mantén HOST en 127.0.0.1 si el proxy está en el mismo host.
-
-Antes de publicarlo: protección contra abuso de conexiones y tráfico, límites del proxy, monitorización, actualizaciones, cuentas/persistencia y pruebas de carga. El código de sala es una barrera de acceso sencilla y no equivale a autenticación de usuarios. Los datos existen solo durante la ejecución: puntos y jugadores se reinician al reiniciar el proceso. El límite inicial es 32 jugadores humanos; no representa una capacidad comprobada bajo carga.
-
-## Estructura
-- server.py: HTTP, WebSocket, simulación de 30 ticks/s, validación de movimiento y puntuación, bots y objetos.
-- public/: cliente canvas, interfaz y controles táctiles.
-- tests/test_server.py: pruebas automáticas de HTTP, acceso, dos jugadores, movimiento, energía e impulso.
-
-Ejecuta las pruebas desde la carpeta del proyecto: `python -m unittest discover -s tests -v`.
-
-## v0.2 · Control de la arena
-- Entrar con nombre y contraseña crea o inicia una cuenta de demostración (sin correo). Usa una contraseña exclusiva.
-- La ruta /admin permite configurar registro, lista de usuarios autorizados, bans, expulsiones, impulso sin recarga, multiplicador de energía, energía inicial, velocidad y premios de energía.
-- Para habilitar /admin, configura ADMIN_TOKEN como secreto de entorno en el servidor. No lo incluyas en el repositorio.
-- Las cuentas, los bans y las reglas se conservan solamente en memoria. Se pierden al reiniciar el proceso o al suspenderse el alojamiento gratuito. Se necesita almacenamiento duradero para una versión estable.
-- En Render, configura HOST=0.0.0.0; el servidor usa PORT y RENDER_EXTERNAL_URL cuando están disponibles. Usa el plan Free (para pruebas), con /health como health check.
-- No existe integración con ningún cliente de juego de terceros; el protocolo, motor, cliente y reglas son originales.
-
-## v0.3 · Arena de crecimiento
-- El indicador comprueba la salud del servidor al abrir la página; una conexión de partida se confirma al entrar con una cuenta.
-- Movimiento con ratón, teclado o tacto. Los exploradores crecen al recolectar energía; los de mayor tamaño pueden transferir parte de la energía de exploradores considerablemente menores.
-- Habilidades originales: impulso (1 o Espacio), escudo (2), imán (3) y pulso (4). El panel administrativo permite recargas ilimitadas de todas las habilidades.
-- La posición, los efectos, las recargas y las transferencias se resuelven en el servidor. No reproduce los protocolos ni recursos de ningún juego comercial.
+El límite de 32 humanos es de diseño, no una validación de capacidad bajo carga. El alojamiento gratuito puede suspenderse por inactividad.

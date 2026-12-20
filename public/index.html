@@ -5,31 +5,32 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#0c1426">
 <title>Órbita Arena</title>
-<link rel="stylesheet" href="/assets/style.css?v=3">
-<script defer src="/assets/client.js?v=3"></script>
+<link rel="stylesheet" href="/assets/style.css?v=4">
+<script defer src="/assets/client.js?v=4"></script>
 </head>
 <body>
 <header>
-  <div class="brand"><span class="brand-mark">✳</span><span>ÓRBITA <b>ARENA</b></span><span class="version">v0.3</span></div>
+  <div class="brand"><span class="brand-mark">✳</span><span>ÓRBITA <b>ARENA</b></span><span class="version">v0.4</span></div>
   <div class="connection"><i id="connection-dot"></i><span id="status" role="status">Comprobando servidor…</span></div>
 </header>
 <main>
   <section class="field">
     <canvas id="arena" aria-label="Mapa multijugador"></canvas>
     <div class="hud" id="hud" hidden>
-      <div><small>ENERGÍA</small><strong id="score">0</strong></div>
-      <div><small>IMPULSO</small><strong id="boost-state">Listo</strong><div class="charge"><i id="charge-fill"></i></div></div>
+      <div><small>MASA</small><strong id="score">0</strong></div>
+      <div><small>MONEDAS</small><strong id="coins">0</strong></div><div><small>CÉLULAS</small><strong id="cell-count">1</strong></div>
     </div>
     <div class="join" id="join-panel">
       <div class="symbol">✳</div>
-      <div class="eyebrow">ARENA DE EXPLORACIÓN</div>
-      <h1>Tu próxima órbita.</h1>
-      <p>Recolecta energía, crece y usa tus habilidades para dominar la arena. La primera entrada crea tu cuenta; usa una contraseña exclusiva.</p>
+      <div class="eyebrow">ARENA DE CÉLULAS</div>
+      <h1>Domina el ecosistema.</h1>
+      <p>Absorbe partículas, divide tus células y forma equipos. La primera entrada crea tu cuenta; usa una contraseña exclusiva.</p>
       <form id="join-form">
         <label for="name">Nombre de cuenta</label>
         <input id="name" maxlength="20" placeholder="Explorador" minlength="3" required autocomplete="username">
         <label for="password">Contraseña de la cuenta</label>
         <input id="password" type="password" minlength="8" maxlength="128" placeholder="Mínimo 8 caracteres" required autocomplete="current-password">
+        <label for="team" id="team-label">Equipo</label><select id="team"><option value="solo">Individual</option><option value="aurora">Aurora</option><option value="ocaso">Ocaso</option><option value="nova">Nova</option></select>
         <label for="code" id="code-label">Código de sala <span>(si se requiere)</span></label>
         <input id="code" type="password" placeholder="Código de acceso" autocomplete="off">
         <button id="join-button" type="submit">Entrar a la arena <span>→</span></button>
@@ -37,24 +38,28 @@
       </form>
     </div>
     <div class="power-bar" id="power-bar" hidden aria-label="Habilidades">
-      <button type="button" data-power="boost" title="Aumenta temporalmente tu velocidad"><span class="power-icon">↯</span><b>Impulso</b><small>1 · Espacio</small><i>Listo</i></button>
-      <button type="button" data-power="shield" title="Protección temporal"><span class="power-icon">⬡</span><b>Escudo</b><small>2</small><i>Listo</i></button>
-      <button type="button" data-power="magnet" title="Recolecta energía a mayor distancia"><span class="power-icon">◎</span><b>Imán</b><small>3</small><i>Listo</i></button>
-      <button type="button" data-power="pulse" title="Aparta a jugadores cercanos"><span class="power-icon">◉</span><b>Pulso</b><small>4</small><i>Listo</i></button>
+      <button type="button" data-power="boost" title="Aumenta temporalmente tu velocidad"><span class="power-icon">↯</span><b>Impulso</b><small>1</small><i>Listo</i><em></em></button>
+      <button type="button" data-power="shield" title="Protección temporal"><span class="power-icon">⬡</span><b>Escudo</b><small>2</small><i>Listo</i><em></em></button>
+      <button type="button" data-power="magnet" title="Recolecta energía a mayor distancia"><span class="power-icon">◎</span><b>Imán</b><small>3</small><i>Listo</i><em></em></button>
+      <button type="button" data-power="pulse" title="Aparta a jugadores cercanos"><span class="power-icon">◉</span><b>Pulso</b><small>4</small><i>Listo</i><em></em></button>
     </div>
+    <div id="cell-actions" class="cell-actions" hidden><button data-action="split">Dividir · Espacio</button><button data-action="eject">Expulsar · E</button></div>
+    <div class="map-hint" id="map-hint" hidden>✳ Esporas · ◎ Portales</div>
   </section>
   <aside>
     <div class="aside-head"><div><div class="eyebrow">SECTOR 01</div><h2>Clasificación</h2></div><span id="online" class="online">0 en línea</span></div>
-    <ol id="leaderboard"><li class="empty">Entra para ver los exploradores.</li></ol>
+    <ol id="leaderboard"><li class="empty">Entra para ver los jugadores.</li></ol>
+    <section id="shop" class="shop" hidden><h2>Inventario</h2><p>Usa monedas ganadas en la arena para comprar poderes.</p><div id="shop-list"></div></section>
+    <section id="chat" class="chat" hidden><h2>Chat de arena</h2><div id="chat-list" role="log"></div><form id="chat-form"><input id="chat-input" maxlength="140" placeholder="Mensaje" aria-label="Mensaje"><button>Enviar</button></form></section>
     <div class="aside-bottom">
       <div class="eyebrow">CONTROLES</div>
       <div class="control"><span>Movimiento</span><kbd>Ratón / WASD</kbd></div>
-      <div class="control"><span>Habilidades</span><kbd>1 – 4 / Espacio</kbd></div>
-      <div class="control"><span>Teléfono</span><span>Arrastra para moverte</span></div>
+      <div class="control"><span>Habilidades</span><kbd>1 – 4</kbd></div>
+      <div class="control"><span>Dividir / expulsar</span><kbd>Espacio / E</kbd></div><div class="control"><span>Teléfono</span><span>Arrastra para moverte</span></div>
       <button id="leave" hidden>Salir de la partida</button>
     </div>
   </aside>
 </main>
-<footer><span>Órbita Arena · Prototipo multijugador</span><a href="/admin" class="admin-link">Administración</a><span id="world-size">Mapa 2200 × 1400</span></footer>
+<footer><span>Órbita Arena · Arena celular multijugador</span><a href="/admin" class="admin-link">Administración</a><span id="world-size">Mapa 6200 × 4200</span></footer>
 </body>
 </html>

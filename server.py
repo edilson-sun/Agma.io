@@ -13,163 +13,20 @@ from pathlib import Path
 from aiohttp import web, WSMsgType
 
 ROOT = Path(__file__).resolve().parent
-WIDTH, HEIGHT = 2200, 1400
-TICK = 1 / 30
-BROADCAST_EVERY = 2
-MAX_PLAYERS = 32
-MAX_ORBS = 140
-RADIUS = 19
-SPEED = 240
-POWER_COOLDOWNS = {"boost": 4.0, "shield": 12.0, "magnet": 10.0, "pulse": 8.0}
-POWER_DURATION = {"boost": .55, "shield": 3.0, "magnet": 4.0, "pulse": .55}
-COLORS = ["#5eead4", "#8ba8ff", "#f8be73", "#fd86bd", "#c6a1ff", "#b9ec8b"]
-
-
-def clamp(v, low, high):
-    return min(high, max(low, v))
-
-
-def spawn():
-    return random.uniform(80, WIDTH - 80), random.uniform(80, HEIGHT - 80)
-
-
-class Arena:
-    def __init__(self, bots=4):
-        self.players = {}
-        self.clients = {}
-        self.accounts = {}
-        self.pending = 0
-        self.rules = {"open_registration": True, "admission": "everyone",
-                      "unlimited_boost": False, "unlimited_powers": False, "energy_multiplier": 1,
-                      "starting_energy": 0, "movement_multiplier": 1.0}
-        self.orbs = {}
-        self.frame = 0
-        self.start = time.monotonic()
-        for i in range(bots):
-            self.add_player(f"Drón {i+1}", bot=True)
-        for _ in range(MAX_ORBS):
-            self.add_orb()
-
-    def add_player(self, name, bot=False, account_id=None):
-        pid = secrets.token_hex(5)
-        x, y = spawn()
-        self.players[pid] = {
-            "id": pid, "name": name, "x": x, "y": y,
-            "dx": 0.0, "dy": 0.0, "score": 0 if bot else self.rules["starting_energy"], "account_id": account_id,
-            "color": random.choice(COLORS), "bot": bot,
-            "boost": 0.0, "cooldown": 0.0, "last_input": time.monotonic(),
-            "powers": {k: 0.0 for k in POWER_COOLDOWNS},
-            "effects": {k: 0.0 for k in POWER_COOLDOWNS},
-            "radius": RADIUS, "last_power": 0.0, "last_contact": 0.0
-        }
-        return pid
-
-    def add_orb(self):
-        oid = secrets.token_hex(4)
-        x, y = spawn()
-        self.orbs[oid] = {"id": oid, "x": x, "y": y, "value": random.choice([1, 1, 1, 3])}
-
-    def use_power(self, p, power):
-        if not isinstance(power, str) or power not in POWER_COOLDOWNS:
-            return False
-        now = time.monotonic()
-        if now-p["last_power"] < .18 or p["powers"][power] > 0:
-            return False
-        unlimited = self.rules["unlimited_powers"] or (power == "boost" and self.rules["unlimited_boost"])
-        p["last_power"] = now
-        p["powers"][power] = 0.0 if unlimited else POWER_COOLDOWNS[power]
-        p["effects"][power] = POWER_DURATION[power]
-        if power == "boost":
-            p["boost"], p["cooldown"] = p["effects"]["boost"], p["powers"]["boost"]
-        elif power == "pulse":
-            for other in self.players.values():
-                if other is p or other["effects"]["shield"] > 0:
-                    continue
-                dx,dy = other["x"]-p["x"],other["y"]-p["y"]
-                distance = math.hypot(dx,dy)
-                if .1 < distance < 145:
-                    other["x"] = clamp(other["x"] + dx/distance*65, other["radius"], WIDTH-other["radius"])
-                    other["y"] = clamp(other["y"] + dy/distance*65, other["radius"], HEIGHT-other["radius"])
-        return True
-
-    def update(self, dt):
-        now = time.monotonic()
-        for p in self.players.values():
-            if p["bot"] and self.orbs:
-                nearest = min(self.orbs.values(), key=lambda o: (o["x"]-p["x"])**2 + (o["y"]-p["y"])**2)
-                dx, dy = nearest["x"]-p["x"], nearest["y"]-p["y"]
-                d = math.hypot(dx, dy)
-                p["dx"], p["dy"] = (dx/d, dy/d) if d > 0.01 else (0, 0)
-            elif now-p["last_input"] > 0.6:
-                p["dx"] = p["dy"] = 0.0
-            for power in POWER_COOLDOWNS:
-                p["powers"][power] = max(0.0, p["powers"][power] - dt)
-                p["effects"][power] = max(0.0, p["effects"][power] - dt)
-            p["boost"], p["cooldown"] = p["effects"]["boost"], p["powers"]["boost"]
-            p["radius"] = min(62, RADIUS + math.sqrt(max(0, p["score"])) * 1.8)
-            r = p["radius"]
-            speed = (SPEED * self.rules["movement_multiplier"] * (0.72 if p["bot"] else 1)) * (1.8 if p["boost"] > 0 else 1) * max(.58, 1-(r-RADIUS)/100)
-            p["x"] = clamp(p["x"] + p["dx"] * speed * dt, r, WIDTH - r)
-            p["y"] = clamp(p["y"] + p["dy"] * speed * dt, r, HEIGHT - r)
-            reach = r + (75 if p["effects"]["magnet"] > 0 else 9)
-            captured = [oid for oid, o in self.orbs.items() if math.hypot(o["x"]-p["x"], o["y"]-p["y"]) < reach]
-            for oid in captured:
-                p["score"] = min(1_000_000_000, p["score"] + self.orbs.pop(oid)["value"] * self.rules["energy_multiplier"])
-        # Arena contact: a much larger explorer can claim a portion of energy.
-        # The other explorer respawns; shield blocks this game interaction.
-        players = list(self.players.values())
-        for i,p in enumerate(players):
-            for q in players[i+1:]:
-                if now-p["last_contact"] < 2 or now-q["last_contact"] < 2:
-                    continue
-                bigger, smaller = (p,q) if p["radius"] >= q["radius"] else (q,p)
-                if bigger["radius"] < smaller["radius"]*1.25 or smaller["effects"]["shield"] > 0:
-                    continue
-                if math.hypot(p["x"]-q["x"],p["y"]-q["y"]) < bigger["radius"]*.85:
-                    transfer = min(smaller["score"], max(1, smaller["score"]//3))
-                    bigger["score"] = min(1_000_000_000, bigger["score"] + transfer)
-                    smaller["score"] -= transfer
-                    smaller["x"],smaller["y"] = spawn()
-                    smaller["effects"]["shield"] = 2.0
-                    p["last_contact"] = q["last_contact"] = now
-        while len(self.orbs) < MAX_ORBS:
-            self.add_orb()
-
-    def snapshot(self):
-        visible = [{k: p[k] for k in ("id", "name", "x", "y", "score", "color", "bot", "boost", "cooldown", "radius", "powers", "effects")}
-                   for p in self.players.values()]
-        return {"type": "state", "players": visible, "orbs": list(self.orbs.values()), "frame": self.frame,
-                "humans": len(self.clients), "unlimited_boost": self.rules["unlimited_boost"], "unlimited_powers": self.rules["unlimited_powers"]}
-
-    async def run(self):
-        loop = asyncio.get_running_loop()
-        next_tick = loop.time()
-        while True:
-            next_tick += TICK
-            self.update(TICK)
-            self.frame += 1
-            if self.frame % BROADCAST_EVERY == 0 and self.clients:
-                packet = json.dumps(self.snapshot(), separators=(",", ":"))
-                async def send(ws):
-                    try:
-                        await asyncio.wait_for(ws.send_str(packet), timeout=0.15)
-                    except (TimeoutError, ConnectionError, RuntimeError):
-                        await ws.close()
-                await asyncio.gather(*(send(ws) for ws in list(self.clients.values())))
-            # Do not attempt a huge catch-up after a slow network write.
-            if next_tick < loop.time()-TICK:
-                next_tick = loop.time()
-            await asyncio.sleep(max(0, next_tick-loop.time()))
-
+from storage import Storage
+from engine import (Arena, WIDTH, HEIGHT, TICK, MAX_PLAYERS, POWER_COOLDOWNS,
+                    POWER_COST, TEAMS, clamp, new_inventory)
 
 ARENA = web.AppKey("arena", Arena)
 CONFIG = web.AppKey("config", dict)
 
 
-def create_app(*, bots=4, room_code="", public_origin="", admin_token=""):
+def create_app(*, bots=4, room_code="", public_origin="", admin_token="", data_path=None):
     app = web.Application(client_max_size=8192)
     app[ARENA] = Arena(bots)
-    app[CONFIG] = {"room_code": room_code, "public_origin": public_origin.rstrip("/"), "admin_token": admin_token}
+    store = Storage(data_path) if data_path else None
+    if store: store.load(app[ARENA])
+    app[CONFIG] = {"room_code": room_code, "public_origin": public_origin.rstrip("/"), "admin_token": admin_token, "store":store}
     app.router.add_get("/", index)
     app.router.add_get("/health", health)
     app.router.add_get("/ws", socket)
@@ -182,12 +39,26 @@ def create_app(*, bots=4, room_code="", public_origin="", admin_token=""):
     return app
 
 
+def save(app):
+    store=app[CONFIG]["store"]
+    if store: store.save(app[ARENA])
+
+async def periodic_save(app):
+    while True:
+        await asyncio.sleep(15)
+        save(app)
+
 async def simulation_context(app):
     task = asyncio.create_task(app[ARENA].run())
+    backup = asyncio.create_task(periodic_save(app))
     yield
     task.cancel()
+    backup.cancel()
     with contextlib.suppress(asyncio.CancelledError):
         await task
+    with contextlib.suppress(asyncio.CancelledError):
+        await backup
+    save(app)
     for ws in list(app[ARENA].clients.values()):
         await ws.close()
 
@@ -198,7 +69,7 @@ async def index(request):
 
 async def health(request):
     arena = request.app[ARENA]
-    return web.json_response({"status": "ok", "version": "0.3", "game": "orbita", "players": len(arena.clients), "capacity": MAX_PLAYERS, "room_code_required": bool(request.app[CONFIG]["room_code"])}, headers={"Cache-Control":"no-store"})
+    return web.json_response({"status": "ok", "version": "0.4", "game": "orbita", "players": len(arena.clients), "capacity": MAX_PLAYERS, "teams_enabled": arena.rules["teams_enabled"], "room_code_required": bool(request.app[CONFIG]["room_code"])}, headers={"Cache-Control":"no-store"})
 
 
 def check_origin(request):
@@ -223,7 +94,7 @@ async def admin_page(request):
 def account_rows(arena):
     sessions = {p["account_id"]: p for p in arena.players.values() if p["account_id"]}
     return [{"id": k, "name": a["name"], "banned": a["banned"], "allowed": a["allowed"],
-             "online": k in sessions, "energy": sessions[k]["score"] if k in sessions else None}
+             "online": k in sessions, "energy": sessions[k]["score"] if k in sessions else None, "coins": a["coins"], "inventory": a["inventory"]}
             for k, a in arena.accounts.items()]
 
 
@@ -260,9 +131,13 @@ async def admin_rules(request):
     arena, data = request.app[ARENA], await json_body(request)
     rules = dict(arena.rules)
     for key, value in data.items():
-        if key in ("open_registration", "unlimited_boost", "unlimited_powers") and type(value) is bool:
+        if key in ("open_registration", "unlimited_boost", "unlimited_powers", "unlimited_coins", "allow_split", "allow_eject", "viruses_enabled", "portals_enabled", "teams_enabled", "chat_enabled") and type(value) is bool:
             rules[key] = value
         elif key == "admission" and value in ("everyone", "allowlist"):
+            rules[key] = value
+        elif key == "max_cells" and type(value) is int and 1 <= value <= 8:
+            rules[key] = value
+        elif key == "starting_coins" and type(value) is int and 0 <= value <= 1000000:
             rules[key] = value
         elif key == "energy_multiplier" and type(value) is int and 1 <= value <= 100:
             rules[key] = value
@@ -284,6 +159,7 @@ async def admin_rules(request):
         for k, a in list(arena.accounts.items()):
             if not a["allowed"]:
                 await disconnect_account(arena, k, "La sala ahora requiere autorización.")
+    save(request.app)
     return web.json_response({"ok":True, "rules":rules})
 
 
@@ -314,9 +190,22 @@ async def admin_account(request):
         p = next((p for p in arena.players.values() if p["account_id"] == key), None)
         if not p:
             raise web.HTTPConflict(text="El jugador no está conectado")
-        p["score"] = min(1_000_000_000, p["score"] + amount)
+        arena.grant_mass(p, amount)
+    elif action == "grant_coins":
+        amount = data.get("amount")
+        if type(amount) is not int or not 0 <= amount <= 1_000_000:
+            raise web.HTTPBadRequest(text="Cantidad inválida")
+        account["coins"] = min(1_000_000_000, account["coins"] + amount)
+        for p in arena.players.values():
+            if p["account_id"] == key: p["coins"] = account["coins"]
+    elif action == "grant_powers":
+        amount = data.get("amount")
+        if type(amount) is not int or not 0 <= amount <= 9999:
+            raise web.HTTPBadRequest(text="Cantidad inválida")
+        for power in POWER_COST: account["inventory"][power] = min(9999, account["inventory"][power] + amount)
     else:
         raise web.HTTPBadRequest(text="Acción no reconocida")
+    save(request.app)
     return web.json_response({"ok":True})
 
 
@@ -338,7 +227,7 @@ async def account_login(arena, name, password):
     if existing and not secrets.compare_digest(digest, existing["digest"]):
         return None, "Credenciales incorrectas."
     if not existing:
-        existing = {"name": name, "salt": salt, "digest": digest, "banned":False, "allowed":False}
+        existing = {"name": name, "salt": salt, "digest": digest, "banned":False, "allowed":False, "inventory":new_inventory(), "coins":arena.rules["starting_coins"]}
         arena.accounts[key] = existing
     if existing["banned"]:
         return None, "Cuenta suspendida."
@@ -387,12 +276,15 @@ async def socket(request):
         if len(arena.clients) >= MAX_PLAYERS:
             await ws.send_json({"type":"error", "message":"Sala llena."})
             return ws
-        pid = arena.add_player(name, account_id=account_id)
+        team = join.get("team", "solo")
+        if not isinstance(team, str) or team not in TEAMS: team = "solo"
+        pid = arena.add_player(name, account_id=account_id, team=team)
+        save(request.app)
         arena.pending -= 1
         pending = False
         # Send the welcome message before this client can receive broadcasts.
         await ws.send_json({"type": "welcome", "id": pid, "world": {"width": WIDTH, "height": HEIGHT},
-                            "maxPlayers": MAX_PLAYERS, "tickRate": 30})
+                            "maxPlayers": MAX_PLAYERS, "tickRate": round(1/TICK), "prices": POWER_COST})
         arena.clients[pid] = ws
         last_update = 0.0
         last_ping = 0.0
@@ -410,6 +302,22 @@ async def socket(request):
                 if now-last_ping >= 1:
                     last_ping = now
                     await ws.send_json({"type":"pong"})
+                continue
+            p = arena.players.get(pid)
+            if not p: continue
+            if payload.get("type") == "chat" and arena.rules["chat_enabled"]:
+                message = payload.get("message")
+                if isinstance(message,str) and now-p["last_chat"]>=1.5:
+                    message = "".join(c for c in message.strip() if c.isprintable())[:140]
+                    if message:
+                        p["last_chat"]=now
+                        arena.chat.append({"id": secrets.token_hex(5), "name":p["name"],"team":p["team"],"message":message})
+                        arena.chat=arena.chat[-20:]
+                continue
+            if payload.get("type") == "buy":
+                if now-p["last_action"]>=.18:
+                    p["last_action"]=now
+                    arena.buy(p,payload.get("power"))
                 continue
             if payload.get("type") != "input":
                 continue
@@ -432,12 +340,14 @@ async def socket(request):
             if power is None and payload.get("boost") is True:
                 power = "boost"
             arena.use_power(p, power)
+            arena.action(p, payload.get("action"))
     finally:
         if pending:
             arena.pending -= 1
         if pid is not None:
             arena.clients.pop(pid, None)
             arena.players.pop(pid, None)
+            save(request.app)
         await ws.close()
     return ws
 
@@ -446,5 +356,6 @@ if __name__ == "__main__":
     app = create_app(bots=clamp(int(os.getenv("BOTS", "4")), 0, 12),
                      room_code=os.getenv("ROOM_CODE", ""),
                      public_origin=os.getenv("PUBLIC_ORIGIN") or os.getenv("RENDER_EXTERNAL_URL", ""),
-                     admin_token=os.getenv("ADMIN_TOKEN", ""))
+                     admin_token=os.getenv("ADMIN_TOKEN", ""),
+                     data_path=os.getenv("DATA_PATH", str(ROOT / "arena.sqlite3")))
     web.run_app(app, host=os.getenv("HOST", "127.0.0.1"), port=int(os.getenv("PORT", "8080")))

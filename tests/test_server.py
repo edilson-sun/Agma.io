@@ -3,6 +3,7 @@ import math
 import unittest
 from aiohttp.test_utils import TestClient, TestServer
 from server import create_app, ARENA, Arena
+from engine import BASE, radius
 
 
 class TestArena(unittest.IsolatedAsyncioTestCase):
@@ -28,6 +29,19 @@ class TestArena(unittest.IsolatedAsyncioTestCase):
                 return packet
         self.fail("No llegó estado")
 
+    def test_storage(self):
+        from storage import Storage
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        with TemporaryDirectory() as d:
+            store=Storage(Path(d)/"arena.sqlite3")
+            a=Arena(0);a.rules["unlimited_coins"]=True
+            a.accounts["a"]={"name":"A","salt":b"1234","digest":b"5678","banned":True,"allowed":False,"coins":30,"inventory":{"boost":5}}
+            store.save(a)
+            b=Arena(0);store.load(b)
+            self.assertEqual(b.accounts,a.accounts)
+            self.assertTrue(b.rules["unlimited_coins"])
+
     async def test_http_and_private_room(self):
         response = await self.client.get("/")
         self.assertIn("ÓRBITA", await response.text())
@@ -42,8 +56,9 @@ class TestArena(unittest.IsolatedAsyncioTestCase):
         a, aid = await self.join("Uno")
         b, bid = await self.join("Dos")
         # Keep the movement test away from world boundaries.
-        self.app[ARENA].players[aid]["x"] = 900
-        self.app[ARENA].players[aid]["y"] = 650
+        self.app[ARENA].players[aid]["cells"][0]["x"] = 900
+        self.app[ARENA].players[aid]["cells"][0]["y"] = 650
+        self.app[ARENA].sync(self.app[ARENA].players[aid])
         initial = self.app[ARENA].players[aid]["x"]
         for _ in range(6):
             await a.send_json({"type":"input","dx":1,"dy":0})
@@ -83,7 +98,7 @@ class TestArena(unittest.IsolatedAsyncioTestCase):
     async def test_new_powers_and_health(self):
         health=await self.client.get("/health")
         data=await health.json()
-        self.assertEqual(data["version"],"0.3")
+        self.assertEqual(data["version"],"0.4")
         self.assertTrue(data["room_code_required"])
         a,aid=await self.join("Nave")
         arena=self.app[ARENA]
@@ -112,13 +127,68 @@ class TestArena(unittest.IsolatedAsyncioTestCase):
         arena=Arena(0)
         p=arena.players[arena.add_player("Grande")]
         q=arena.players[arena.add_player("Pequeño")]
-        p["x"],p["y"],p["score"]=1000,700,1000
-        q["x"],q["y"]=1080,700
-        arena.update(1/30)
+        p["cells"][0].update(x=1000,y=700,mass=400)
+        q["cells"][0].update(x=1140,y=700)
+        arena.sync(p);arena.sync(q)
         self.assertGreater(p["radius"],q["radius"])
-        initial=q["x"]
         self.assertTrue(arena.use_power(p,"pulse"))
-        self.assertGreater(q["x"],initial)
+        self.assertGreater(q["cells"][0]["vx"],0)
+
+    def test_split_merge_eject(self):
+        arena=Arena(0)
+        p=arena.players[arena.add_player("Celdas")]
+        p["cells"][0].update(x=2000,y=2000,mass=160)
+        arena.sync(p)
+        self.assertTrue(arena.action(p,"split"))
+        self.assertEqual(len(p["cells"]),2)
+        self.assertEqual(p["score"],160)
+        p["last_action"]=0
+        self.assertTrue(arena.action(p,"eject"))
+        self.assertEqual(p["score"],140)
+        self.assertEqual(len(arena.pellets),2)
+        for c in p["cells"]:c.update(x=2000,y=2000,vx=0,vy=0,merge=0)
+        arena.orbs.clear();arena.pellets.clear()
+        arena.update(.04)
+        self.assertEqual(len(p["cells"]),1)
+        self.assertEqual(p["score"],140)
+
+    def test_portals_spores_and_team(self):
+        arena=Arena(0)
+        p=arena.players[arena.add_player("A",team="aurora")]
+        q=arena.players[arena.add_player("B",team="aurora")]
+        self.assertTrue(arena.friendly(p,q))
+        portal=arena.portals[0];p["cells"][0].update(x=portal["x"],y=portal["y"])
+        arena.update(.04)
+        self.assertAlmostEqual(p["x"],arena.portals[1]["x"])
+        virus=arena.viruses[0]
+        p["cells"][0].update(x=virus["x"],y=virus["y"],portal=0,mass=160)
+        arena.update(.04)
+        self.assertEqual(len(p["cells"]),2)
+
+    async def test_inventory_coins_chat_admin(self):
+        ws,pid=await self.join("Celula")
+        arena=self.app[ARENA];p=arena.players[pid]
+        old=p["coins"]
+        await ws.send_json({"type":"buy","power":"boost"})
+        await asyncio.sleep(.12)
+        self.assertEqual(p["inventory"]["boost"],6)
+        self.assertEqual(p["coins"],old-5)
+        await ws.send_json({"type":"input","dx":0,"dy":0,"power":"boost"})
+        await asyncio.sleep(.12)
+        self.assertEqual(p["inventory"]["boost"],5)
+        await ws.send_json({"type":"chat","message":"Hola arena"})
+        await asyncio.sleep(.1)
+        self.assertEqual(arena.chat[-1]["message"],"Hola arena")
+        h={"Authorization":"Bearer test-admin"}
+        res=await self.client.post("/api/admin/account",headers=h,json={"id":"celula","action":"grant_coins","amount":100})
+        self.assertEqual(res.status,200)
+        self.assertGreaterEqual(p["coins"],100)
+        res=await self.client.post("/api/admin/account",headers=h,json={"id":"celula","action":"grant_powers","amount":10})
+        self.assertEqual(res.status,200);self.assertEqual(p["inventory"]["boost"],15)
+        res=await self.client.post("/api/admin/rules",headers=h,json={"unlimited_coins":True,"max_cells":4,"viruses_enabled":False})
+        self.assertEqual(res.status,200)
+        self.assertFalse(arena.rules["viruses_enabled"])
+        await ws.close()
 
     async def test_collection_and_boost(self):
         a, aid = await self.join("Prueba")
@@ -126,7 +196,7 @@ class TestArena(unittest.IsolatedAsyncioTestCase):
         p = arena.players[aid]
         arena.orbs["test"]={"id":"test","x":p["x"],"y":p["y"],"value":3}
         await asyncio.sleep(.09)
-        self.assertGreaterEqual(p["score"],3)
+        self.assertGreaterEqual(p["score"],BASE+3)
         await a.send_json({"type":"input","dx":0,"dy":0,"boost":True})
         await asyncio.sleep(.08)
         self.assertGreater(p["cooldown"],0)
