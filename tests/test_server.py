@@ -168,6 +168,9 @@ class TestArena(unittest.IsolatedAsyncioTestCase):
     async def test_inventory_coins_chat_admin(self):
         ws,pid=await self.join("Celula")
         arena=self.app[ARENA];p=arena.players[pid]
+        p["cells"][0].update(x=2200,y=2200)
+        arena.sync(p)
+        for o in arena.orbs.values(): o.update(x=100,y=100)
         old=p["coins"]
         await ws.send_json({"type":"buy","power":"boost"})
         await asyncio.sleep(.12)
