@@ -2,7 +2,7 @@ import asyncio
 import math
 import unittest
 from aiohttp.test_utils import TestClient, TestServer
-from server import create_app, ARENA
+from server import create_app, ARENA, Arena
 
 
 class TestArena(unittest.IsolatedAsyncioTestCase):
@@ -79,6 +79,46 @@ class TestArena(unittest.IsolatedAsyncioTestCase):
         await ws.send_json({"type":"join","name":"Jugador","password":"test-pass-123","code":"prueba"})
         self.assertEqual((await ws.receive_json(timeout=2))["type"],"error")
         await a.close();await ws.close()
+
+    async def test_new_powers_and_health(self):
+        health=await self.client.get("/health")
+        data=await health.json()
+        self.assertEqual(data["version"],"0.3")
+        self.assertTrue(data["room_code_required"])
+        a,aid=await self.join("Nave")
+        arena=self.app[ARENA]
+        p=arena.players[aid]
+        await a.send_json({"type":"input","dx":0,"dy":0,"power":"shield"})
+        await asyncio.sleep(.08)
+        self.assertGreater(p["effects"]["shield"],0)
+        self.assertGreater(p["powers"]["shield"],0)
+        response=await self.client.post("/api/admin/rules",headers={"Authorization":"Bearer test-admin"},json={"unlimited_powers":True})
+        self.assertEqual(response.status,200)
+        self.assertEqual(p["powers"]["shield"],0)
+        await asyncio.sleep(.2)
+        await a.send_json({"type":"input","dx":0,"dy":0,"power":"magnet"})
+        await asyncio.sleep(.06)
+        self.assertGreater(p["effects"]["magnet"],0)
+        self.assertEqual(p["powers"]["magnet"],0)
+        await a.send_json({"type":"ping"})
+        for _ in range(10):
+            message=await a.receive_json(timeout=2)
+            if message["type"]=="pong":
+                break
+        else:self.fail("No respondió al ping")
+        await a.close()
+
+    def test_arena_growth_and_pulse(self):
+        arena=Arena(0)
+        p=arena.players[arena.add_player("Grande")]
+        q=arena.players[arena.add_player("Pequeño")]
+        p["x"],p["y"],p["score"]=1000,700,1000
+        q["x"],q["y"]=1080,700
+        arena.update(1/30)
+        self.assertGreater(p["radius"],q["radius"])
+        initial=q["x"]
+        self.assertTrue(arena.use_power(p,"pulse"))
+        self.assertGreater(q["x"],initial)
 
     async def test_collection_and_boost(self):
         a, aid = await self.join("Prueba")

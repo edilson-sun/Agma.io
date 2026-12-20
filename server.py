@@ -17,9 +17,11 @@ WIDTH, HEIGHT = 2200, 1400
 TICK = 1 / 30
 BROADCAST_EVERY = 2
 MAX_PLAYERS = 32
-MAX_ORBS = 100
+MAX_ORBS = 140
 RADIUS = 19
 SPEED = 240
+POWER_COOLDOWNS = {"boost": 4.0, "shield": 12.0, "magnet": 10.0, "pulse": 8.0}
+POWER_DURATION = {"boost": .55, "shield": 3.0, "magnet": 4.0, "pulse": .55}
 COLORS = ["#5eead4", "#8ba8ff", "#f8be73", "#fd86bd", "#c6a1ff", "#b9ec8b"]
 
 
@@ -38,7 +40,7 @@ class Arena:
         self.accounts = {}
         self.pending = 0
         self.rules = {"open_registration": True, "admission": "everyone",
-                      "unlimited_boost": False, "energy_multiplier": 1,
+                      "unlimited_boost": False, "unlimited_powers": False, "energy_multiplier": 1,
                       "starting_energy": 0, "movement_multiplier": 1.0}
         self.orbs = {}
         self.frame = 0
@@ -55,7 +57,10 @@ class Arena:
             "id": pid, "name": name, "x": x, "y": y,
             "dx": 0.0, "dy": 0.0, "score": 0 if bot else self.rules["starting_energy"], "account_id": account_id,
             "color": random.choice(COLORS), "bot": bot,
-            "boost": 0.0, "cooldown": 0.0, "last_input": time.monotonic()
+            "boost": 0.0, "cooldown": 0.0, "last_input": time.monotonic(),
+            "powers": {k: 0.0 for k in POWER_COOLDOWNS},
+            "effects": {k: 0.0 for k in POWER_COOLDOWNS},
+            "radius": RADIUS, "last_power": 0.0, "last_contact": 0.0
         }
         return pid
 
@@ -63,6 +68,29 @@ class Arena:
         oid = secrets.token_hex(4)
         x, y = spawn()
         self.orbs[oid] = {"id": oid, "x": x, "y": y, "value": random.choice([1, 1, 1, 3])}
+
+    def use_power(self, p, power):
+        if not isinstance(power, str) or power not in POWER_COOLDOWNS:
+            return False
+        now = time.monotonic()
+        if now-p["last_power"] < .18 or p["powers"][power] > 0:
+            return False
+        unlimited = self.rules["unlimited_powers"] or (power == "boost" and self.rules["unlimited_boost"])
+        p["last_power"] = now
+        p["powers"][power] = 0.0 if unlimited else POWER_COOLDOWNS[power]
+        p["effects"][power] = POWER_DURATION[power]
+        if power == "boost":
+            p["boost"], p["cooldown"] = p["effects"]["boost"], p["powers"]["boost"]
+        elif power == "pulse":
+            for other in self.players.values():
+                if other is p or other["effects"]["shield"] > 0:
+                    continue
+                dx,dy = other["x"]-p["x"],other["y"]-p["y"]
+                distance = math.hypot(dx,dy)
+                if .1 < distance < 145:
+                    other["x"] = clamp(other["x"] + dx/distance*65, other["radius"], WIDTH-other["radius"])
+                    other["y"] = clamp(other["y"] + dy/distance*65, other["radius"], HEIGHT-other["radius"])
+        return True
 
     def update(self, dt):
         now = time.monotonic()
@@ -74,22 +102,44 @@ class Arena:
                 p["dx"], p["dy"] = (dx/d, dy/d) if d > 0.01 else (0, 0)
             elif now-p["last_input"] > 0.6:
                 p["dx"] = p["dy"] = 0.0
-            p["boost"] = max(0.0, p["boost"] - dt)
-            p["cooldown"] = max(0.0, p["cooldown"] - dt)
-            speed = (SPEED * self.rules["movement_multiplier"] * (0.72 if p["bot"] else 1)) * (1.8 if p["boost"] > 0 else 1)
-            p["x"] = clamp(p["x"] + p["dx"] * speed * dt, RADIUS, WIDTH - RADIUS)
-            p["y"] = clamp(p["y"] + p["dy"] * speed * dt, RADIUS, HEIGHT - RADIUS)
-            captured = [oid for oid, o in self.orbs.items() if math.hypot(o["x"]-p["x"], o["y"]-p["y"]) < RADIUS+9]
+            for power in POWER_COOLDOWNS:
+                p["powers"][power] = max(0.0, p["powers"][power] - dt)
+                p["effects"][power] = max(0.0, p["effects"][power] - dt)
+            p["boost"], p["cooldown"] = p["effects"]["boost"], p["powers"]["boost"]
+            p["radius"] = min(62, RADIUS + math.sqrt(max(0, p["score"])) * 1.8)
+            r = p["radius"]
+            speed = (SPEED * self.rules["movement_multiplier"] * (0.72 if p["bot"] else 1)) * (1.8 if p["boost"] > 0 else 1) * max(.58, 1-(r-RADIUS)/100)
+            p["x"] = clamp(p["x"] + p["dx"] * speed * dt, r, WIDTH - r)
+            p["y"] = clamp(p["y"] + p["dy"] * speed * dt, r, HEIGHT - r)
+            reach = r + (75 if p["effects"]["magnet"] > 0 else 9)
+            captured = [oid for oid, o in self.orbs.items() if math.hypot(o["x"]-p["x"], o["y"]-p["y"]) < reach]
             for oid in captured:
                 p["score"] = min(1_000_000_000, p["score"] + self.orbs.pop(oid)["value"] * self.rules["energy_multiplier"])
+        # Arena contact: a much larger explorer can claim a portion of energy.
+        # The other explorer respawns; shield blocks this game interaction.
+        players = list(self.players.values())
+        for i,p in enumerate(players):
+            for q in players[i+1:]:
+                if now-p["last_contact"] < 2 or now-q["last_contact"] < 2:
+                    continue
+                bigger, smaller = (p,q) if p["radius"] >= q["radius"] else (q,p)
+                if bigger["radius"] < smaller["radius"]*1.25 or smaller["effects"]["shield"] > 0:
+                    continue
+                if math.hypot(p["x"]-q["x"],p["y"]-q["y"]) < bigger["radius"]*.85:
+                    transfer = min(smaller["score"], max(1, smaller["score"]//3))
+                    bigger["score"] = min(1_000_000_000, bigger["score"] + transfer)
+                    smaller["score"] -= transfer
+                    smaller["x"],smaller["y"] = spawn()
+                    smaller["effects"]["shield"] = 2.0
+                    p["last_contact"] = q["last_contact"] = now
         while len(self.orbs) < MAX_ORBS:
             self.add_orb()
 
     def snapshot(self):
-        visible = [{k: p[k] for k in ("id", "name", "x", "y", "score", "color", "bot", "boost", "cooldown")}
+        visible = [{k: p[k] for k in ("id", "name", "x", "y", "score", "color", "bot", "boost", "cooldown", "radius", "powers", "effects")}
                    for p in self.players.values()]
         return {"type": "state", "players": visible, "orbs": list(self.orbs.values()), "frame": self.frame,
-                "humans": len(self.clients), "unlimited_boost": self.rules["unlimited_boost"]}
+                "humans": len(self.clients), "unlimited_boost": self.rules["unlimited_boost"], "unlimited_powers": self.rules["unlimited_powers"]}
 
     async def run(self):
         loop = asyncio.get_running_loop()
@@ -148,7 +198,7 @@ async def index(request):
 
 async def health(request):
     arena = request.app[ARENA]
-    return web.json_response({"status": "ok", "game": "orbita", "players": len(arena.clients), "capacity": MAX_PLAYERS})
+    return web.json_response({"status": "ok", "version": "0.3", "game": "orbita", "players": len(arena.clients), "capacity": MAX_PLAYERS, "room_code_required": bool(request.app[CONFIG]["room_code"])}, headers={"Cache-Control":"no-store"})
 
 
 def check_origin(request):
@@ -210,7 +260,7 @@ async def admin_rules(request):
     arena, data = request.app[ARENA], await json_body(request)
     rules = dict(arena.rules)
     for key, value in data.items():
-        if key in ("open_registration", "unlimited_boost") and type(value) is bool:
+        if key in ("open_registration", "unlimited_boost", "unlimited_powers") and type(value) is bool:
             rules[key] = value
         elif key == "admission" and value in ("everyone", "allowlist"):
             rules[key] = value
@@ -223,9 +273,13 @@ async def admin_rules(request):
         else:
             raise web.HTTPBadRequest(text=f"Regla inválida: {key}")
     arena.rules = rules
-    if rules["unlimited_boost"]:
-        for p in arena.players.values():
-            p["cooldown"] = 0
+    for p in arena.players.values():
+        if rules["unlimited_powers"]:
+            for power in POWER_COOLDOWNS:
+                p["powers"][power] = 0
+        elif rules["unlimited_boost"]:
+            p["powers"]["boost"] = 0
+        p["cooldown"] = p["powers"]["boost"]
     if rules["admission"] == "allowlist":
         for k, a in list(arena.accounts.items()):
             if not a["allowed"]:
@@ -341,6 +395,7 @@ async def socket(request):
                             "maxPlayers": MAX_PLAYERS, "tickRate": 30})
         arena.clients[pid] = ws
         last_update = 0.0
+        last_ping = 0.0
         async for msg in ws:
             if msg.type != WSMsgType.TEXT:
                 continue
@@ -348,9 +403,16 @@ async def socket(request):
                 payload = json.loads(msg.data)
             except (ValueError, TypeError):
                 continue
-            if not isinstance(payload, dict) or payload.get("type") != "input":
+            if not isinstance(payload, dict):
                 continue
             now = time.monotonic()
+            if payload.get("type") == "ping":
+                if now-last_ping >= 1:
+                    last_ping = now
+                    await ws.send_json({"type":"pong"})
+                continue
+            if payload.get("type") != "input":
+                continue
             if now-last_update < 1/55:
                 continue
             last_update = now
@@ -366,8 +428,10 @@ async def socket(request):
                 continue
             p["dx"], p["dy"] = (dx/max(1, distance), dy/max(1, distance))
             p["last_input"] = now
-            if payload.get("boost") is True and p["cooldown"] <= 0:
-                p["boost"], p["cooldown"] = 0.4, 0.0 if arena.rules["unlimited_boost"] else 4.0
+            power = payload.get("power")
+            if power is None and payload.get("boost") is True:
+                power = "boost"
+            arena.use_power(p, power)
     finally:
         if pending:
             arena.pending -= 1

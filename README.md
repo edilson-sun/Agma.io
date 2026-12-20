@@ -46,3 +46,9 @@ Ejecuta las pruebas desde la carpeta del proyecto: `python -m unittest discover 
 - Las cuentas, los bans y las reglas se conservan solamente en memoria. Se pierden al reiniciar el proceso o al suspenderse el alojamiento gratuito. Se necesita almacenamiento duradero para una versión estable.
 - En Render, configura HOST=0.0.0.0; el servidor usa PORT y RENDER_EXTERNAL_URL cuando están disponibles. Usa el plan Free (para pruebas), con /health como health check.
 - No existe integración con ningún cliente de juego de terceros; el protocolo, motor, cliente y reglas son originales.
+
+## v0.3 · Arena de crecimiento
+- El indicador comprueba la salud del servidor al abrir la página; una conexión de partida se confirma al entrar con una cuenta.
+- Movimiento con ratón, teclado o tacto. Los exploradores crecen al recolectar energía; los de mayor tamaño pueden transferir parte de la energía de exploradores considerablemente menores.
+- Habilidades originales: impulso (1 o Espacio), escudo (2), imán (3) y pulso (4). El panel administrativo permite recargas ilimitadas de todas las habilidades.
+- La posición, los efectos, las recargas y las transferencias se resuelven en el servidor. No reproduce los protocolos ni recursos de ningún juego comercial.

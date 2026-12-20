@@ -9,7 +9,7 @@ async function api(path, body){
 function message(text,ok=false){el("status-text").textContent=text;el("status-text").classList.toggle("ok",ok);}
 function update(data,fillRules=true){
   el("count").textContent=data.players+" / "+data.capacity+" jugadores en línea · "+data.accounts.length+" cuentas";
-  const form=el("rules-form");if(fillRules)for(const [key,value] of Object.entries(data.rules)){let input=form.elements.namedItem(key);if(input.type==="checkbox")input.checked=value;else input.value=value;}
+  const form=el("rules-form");if(fillRules)for(const [key,value] of Object.entries(data.rules)){let input=form.elements.namedItem(key);if(!input)continue;if(input.type==="checkbox")input.checked=value;else input.value=value;}
   const tbody=el("accounts");tbody.replaceChildren();
   const ordered=data.accounts.slice().sort((a,b)=>Number(b.online)-Number(a.online)||a.name.localeCompare(b.name));
   for(const account of ordered){
@@ -36,5 +36,5 @@ el("login-form").onsubmit=async e=>{e.preventDefault();adminToken=el("token").va
 el("logout").onclick=()=>{adminToken="";el("dashboard").hidden=true;el("login").hidden=false;el("token").value="";};
 el("refresh").onclick=()=>load(false).catch(e=>message(e.message));
 el("rules-form").onsubmit=async e=>{e.preventDefault();const f=e.target.elements;
-  const body={admission:f.admission.value,open_registration:f.open_registration.checked,unlimited_boost:f.unlimited_boost.checked,energy_multiplier:Number(f.energy_multiplier.value),starting_energy:Number(f.starting_energy.value),movement_multiplier:Number(f.movement_multiplier.value)};
+  const body={admission:f.admission.value,open_registration:f.open_registration.checked,unlimited_boost:f.unlimited_boost.checked,unlimited_powers:f.unlimited_powers.checked,energy_multiplier:Number(f.energy_multiplier.value),starting_energy:Number(f.starting_energy.value),movement_multiplier:Number(f.movement_multiplier.value)};
   try{await api("/api/admin/rules",body);await load();message("Reglas guardadas.",true);}catch(e){message(e.message);}};
