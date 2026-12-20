@@ -100,7 +100,7 @@ class TestArena(unittest.IsolatedAsyncioTestCase):
     async def test_new_powers_and_health(self):
         health=await self.client.get("/health")
         data=await health.json()
-        self.assertEqual(data["version"],"0.5")
+        self.assertEqual(data["version"],"0.6")
         self.assertTrue(data["room_code_required"])
         a,aid=await self.join("Nave")
         arena=self.app[ARENA]
@@ -249,6 +249,60 @@ class TestArena(unittest.IsolatedAsyncioTestCase):
         res=await self.client.post("/api/admin/rules",headers=h,json={"power_config":{"speed":{"duration":-1}}})
         self.assertEqual(res.status,400)
         await ws.close()
+
+    def test_freeze_and_antifreeze(self):
+        a=Arena(0);p=a.players[a.add_player("Uno")];q=a.players[a.add_player("Dos")];friend=a.players[a.add_player("Tres",team="aurora")]
+        p["team"]="aurora"
+        for player,x in ((p,2000),(q,2120),(friend,2170)):
+            player["cells"][0].update(x=x,y=2100,mass=100);a.sync(player)
+        for o in a.orbs.values():o.update(x=100,y=100)
+        self.assertTrue(a.use_power(p,"freeze"))
+        self.assertGreater(q["frozen"],0);self.assertEqual(friend["frozen"],0)
+        q["dx"]=1;q["last_input"]=__import__("time").monotonic()
+        before=q["x"];a.update(.04)
+        self.assertEqual(q["x"],before)
+        self.assertFalse(a.action(q,"split"));self.assertFalse(a.use_power(q,"speed"))
+        self.assertTrue(a.use_power(q,"cleanse"));self.assertEqual(q["frozen"],0)
+        a.update(.04);self.assertGreater(q["x"],before)
+        p["last_power"]=0;p["powers"]["freeze"]=0
+        self.assertTrue(a.use_power(p,"freeze"));self.assertEqual(q["frozen"],0)
+
+    def test_linked_portal_and_barrier(self):
+        a=Arena(0);p=a.players[a.add_player("Uno")];q=a.players[a.add_player("Dos")]
+        p["cells"][0].update(x=2000,y=1850);a.sync(p);p["dx"]=1
+        for o in a.orbs.values():o.update(x=100,y=100)
+        self.assertTrue(a.use_power(p,"portal"))
+        gate=a.gates[p["id"]];start,end=gate["ends"]
+        self.assertGreater(abs(start["x"]-end["x"]),500)
+        q["cells"][0].update(x=start["x"],y=start["y"],portal=0)
+        q["dx"]=0;a.update(.04)
+        self.assertAlmostEqual(q["x"],end["x"])
+        self.assertGreater(q["cells"][0]["portal"],0)
+        a.rules["portals_enabled"]=False;a.update(.04);self.assertFalse(a.gates)
+        p["last_power"]=0;p["dx"]=1
+        self.assertTrue(a.use_power(p,"barrier"))
+        block=a.barriers[p["id"]];q["cells"][0].update(x=block["x"],y=block["y"]);a.sync(q)
+        a.update(.04)
+        self.assertGreaterEqual(math.hypot(q["x"]-block["x"],q["y"]-block["y"]),block["radius"])
+        block["life"]=.02;a.update(.04);self.assertFalse(a.barriers)
+
+    async def test_veil_hidden_position(self):
+        one,pid=await self.join("Capa")
+        two,qid=await self.join("Mirador")
+        a=self.app[ARENA];p=a.players[pid];q=a.players[qid]
+        p["cells"][0].update(x=1000,y=1000);a.sync(p);q["cells"][0].update(x=5000,y=3500);a.sync(q)
+        await one.send_json({"type":"input","dx":0,"dy":0,"power":"veil"})
+        for _ in range(12):
+            snapshot=await self.next_state(two)
+            if pid not in {v["id"] for v in snapshot["players"]}:break
+        self.assertGreater(p["effects"]["veil"],0)
+        self.assertNotIn(pid,{v["id"] for v in snapshot["players"]})
+        self.assertIn(pid,{r["id"] for r in snapshot["ranking"]})
+        row=next(r for r in snapshot["ranking"] if r["id"]==pid)
+        self.assertNotIn("x",row);self.assertNotIn("cells",row)
+        p["last_power"]=0;a.use_power(p,"growth")
+        self.assertEqual(p["effects"]["veil"],0)
+        await one.close();await two.close()
 
     async def test_collection_and_boost(self):
         a, aid = await self.join("Prueba")

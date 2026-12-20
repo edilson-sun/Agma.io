@@ -69,7 +69,7 @@ async def index(request):
 
 async def health(request):
     arena = request.app[ARENA]
-    return web.json_response({"status": "ok", "version": "0.5", "game": "orbita", "players": len(arena.clients), "capacity": MAX_PLAYERS, "teams_enabled": arena.rules["teams_enabled"], "room_code_required": bool(request.app[CONFIG]["room_code"])}, headers={"Cache-Control":"no-store"})
+    return web.json_response({"status": "ok", "version": "0.6", "game": "orbita", "players": len(arena.clients), "capacity": MAX_PLAYERS, "teams_enabled": arena.rules["teams_enabled"], "room_code_required": bool(request.app[CONFIG]["room_code"])}, headers={"Cache-Control":"no-store"})
 
 
 def check_origin(request):
@@ -165,6 +165,7 @@ async def admin_rules(request):
             if arena.infinite(p,power):p["powers"][power]=0
             if not rules["power_config"][power]["enabled"]:p["effects"][power]=0
         if not rules["power_config"]["frost"]["enabled"]:p["slowed"]=0
+        if not rules["power_config"]["freeze"]["enabled"]:p["frozen"]=0
         p["cooldown"] = p["powers"]["boost"]
     if rules["admission"] == "allowlist":
         for k, a in list(arena.accounts.items()):
@@ -368,6 +369,7 @@ async def socket(request):
         if pid is not None:
             arena.clients.pop(pid, None)
             arena.players.pop(pid, None)
+            arena.gates.pop(pid,None);arena.barriers.pop(pid,None)
             save(request.app)
         await ws.close()
     return ws
