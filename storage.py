@@ -3,6 +3,7 @@ import json
 import sqlite3
 from contextlib import closing
 from pathlib import Path
+from engine import migrate_account, new_power_config
 
 class Storage:
     def __init__(self,path):
@@ -17,10 +18,15 @@ class Storage:
             row=db.execute("SELECT data FROM game WHERE id=1").fetchone()
         if not row:return
         root=json.loads(row[0])
-        arena.rules.update({k:v for k,v in root["rules"].items() if k in arena.rules})
+        arena.rules.update({k:v for k,v in root["rules"].items() if k in arena.rules and k!="power_config"})
+        config=new_power_config()
+        for key,opts in root["rules"].get("power_config",{}).items():
+            if key in config:
+                config[key].update({k:v for k,v in opts.items() if k in config[key]})
+        arena.rules["power_config"]=config
         for k,a in root["accounts"].items():
             a["salt"]=bytes.fromhex(a["salt"]);a["digest"]=bytes.fromhex(a["digest"])
-            arena.accounts[k]=a
+            arena.accounts[k]=migrate_account(a)
 
     def save(self,arena):
         accounts={k:dict(a,salt=a["salt"].hex(),digest=a["digest"].hex()) for k,a in arena.accounts.items()}

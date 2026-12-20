@@ -4,9 +4,13 @@ TICK = 1/25
 MAX_PLAYERS = 32
 BASE = 36
 MAX_MASS = 500000
-POWER_COOLDOWNS = {"boost":4., "shield":12., "magnet":10., "pulse":8.}
-POWER_DURATION = {"boost":.65, "shield":3., "magnet":4., "pulse":.6}
-POWER_COST = {"boost":5, "shield":12, "magnet":8, "pulse":10}
+# These are original arena balance values, configurable by the host.
+POWER_COOLDOWNS = {"boost":4., "shield":12., "magnet":10., "pulse":8., "speed":12., "recombine":18., "fusion":24., "growth":15., "frost":16., "cleanse":12.}
+POWER_DURATION = {"boost":.65, "shield":3., "magnet":4., "pulse":.6, "speed":6., "recombine":5., "fusion":.6, "growth":.8, "frost":2.5, "cleanse":3.}
+POWER_COST = {"boost":5, "shield":12, "magnet":8, "pulse":10, "speed":12, "recombine":18, "fusion":24, "growth":16, "frost":15, "cleanse":10}
+POWER_NAMES = {"boost":"Impulso","shield":"Escudo","magnet":"Imán","pulse":"Pulso","speed":"Speed","recombine":"Recombine","fusion":"Fusión","growth":"Masa","frost":"Crio","cleanse":"Liberación"}
+def new_power_config():
+    return {k:{"enabled":True,"cooldown":POWER_COOLDOWNS[k],"duration":POWER_DURATION[k],"price":POWER_COST[k]} for k in POWER_COST}
 COLORS = ["#5eead4","#8ba8ff","#f8be73","#fd86bd","#c6a1ff","#b9ec8b"]
 TEAMS = {"solo":None,"aurora":"#73e5d5","ocaso":"#f6a66b","nova":"#b5a2ff"}
 
@@ -15,6 +19,11 @@ def spawn(): return random.uniform(100,WIDTH-100),random.uniform(100,HEIGHT-100)
 def radius(m): return min(520,4.8*math.sqrt(max(1,m)))
 def dist(a,b): return math.hypot(a["x"]-b["x"],a["y"]-b["y"])
 def new_inventory(): return {k:5 for k in POWER_COST}
+def migrate_account(a):
+    a.setdefault("infinite_powers",False)
+    current=a.setdefault("inventory",{})
+    for k,n in new_inventory().items():current.setdefault(k,n)
+    return a
 def make_cell(m,x,y,vx=0.,vy=0.,merge=0.):
     return {"id":secrets.token_hex(5),"mass":m,"x":x,"y":y,"vx":vx,"vy":vy,"merge":merge,"portal":0.}
 
@@ -25,7 +34,7 @@ class Arena:
         self.rules={"open_registration":True,"admission":"everyone","unlimited_boost":False,
             "unlimited_powers":False,"unlimited_coins":False,"energy_multiplier":1,"starting_energy":0,
             "movement_multiplier":1.,"starting_coins":30,"max_cells":8,"allow_split":True,"allow_eject":True,
-            "viruses_enabled":True,"portals_enabled":True,"teams_enabled":True,"chat_enabled":True}
+            "viruses_enabled":True,"portals_enabled":True,"teams_enabled":True,"chat_enabled":True,"power_config":new_power_config()}
         self.orbs,self.pellets={},{}
         self.viruses=[{"id":str(i),"x":x,"y":y,"radius":45} for i,(x,y) in enumerate(
             [(900,900),(2600,1000),(4700,800),(1300,3000),(3500,2800),(5200,3200)])]
@@ -36,12 +45,13 @@ class Arena:
         for _ in range(420):self.add_orb()
     def add_player(self,name,bot=False,account_id=None,team="solo"):
         pid=secrets.token_hex(5); x,y=spawn(); a=self.accounts.get(account_id)
+        if a is not None: migrate_account(a)
         team=team if self.rules["teams_enabled"] and team in TEAMS else "solo"
         p={"id":pid,"name":name,"account_id":account_id,"bot":bot,"team":team,"color":TEAMS[team] or random.choice(COLORS),
             "cells":[make_cell(min(MAX_MASS,BASE+(0 if bot else self.rules["starting_energy"])),x,y)],
             "dx":0.,"dy":0.,"last_input":time.monotonic(),"last_power":0.,"last_action":0.,"last_chat":0.,
             "effects":{k:0. for k in POWER_DURATION},"powers":{k:0. for k in POWER_COOLDOWNS},
-            "inventory":a["inventory"] if a else new_inventory(),"coins":a["coins"] if a else 0,"respawns":0}
+            "inventory":a["inventory"] if a else new_inventory(),"coins":a["coins"] if a else 0,"respawns":0,"slowed":0.}
         self.players[pid]=p;self.sync(p);return pid
     def sync(self,p):
         cells=p["cells"];total=sum(c["mass"] for c in cells)
@@ -54,9 +64,14 @@ class Arena:
     def coins(self,p,amount):
         a=self.accounts.get(p["account_id"])
         if a:a["coins"]=int(clamp(a["coins"]+amount,0,1000000000));p["coins"]=a["coins"]
+    def infinite(self,p,power):
+        account=self.accounts.get(p["account_id"],{})
+        return self.rules["unlimited_powers"] or account.get("infinite_powers",False) or (power=="boost" and self.rules["unlimited_boost"])
     def buy(self,p,power):
-        if not isinstance(power,str) or power not in POWER_COST or self.rules["unlimited_powers"]:return False
-        cost=POWER_COST[power]
+        if not isinstance(power,str) or power not in POWER_COST or self.infinite(p,power):return False
+        config=self.rules["power_config"][power]
+        if not config["enabled"]:return False
+        cost=config["price"]
         if (not self.rules["unlimited_coins"] and p["coins"]<cost) or p["inventory"][power]>=9999:return False
         if not self.rules["unlimited_coins"]:self.coins(p,-cost)
         p["inventory"][power]+=1;return True
@@ -64,17 +79,41 @@ class Arena:
     def use_power(self,p,power):
         if not isinstance(power,str) or power not in POWER_COOLDOWNS:return False
         now=time.monotonic()
-        if now-p["last_power"]<.18 or p["powers"][power]>0:return False
-        infinite=self.rules["unlimited_powers"] or (power=="boost" and self.rules["unlimited_boost"])
+        config=self.rules["power_config"][power]
+        if not config["enabled"] or now-p["last_power"]<.18 or p["powers"][power]>0:return False
+        if power in ("recombine","fusion") and len(p["cells"])<2:return False
+        if power=="fusion" and sum(c["mass"] for c in p["cells"])>MAX_MASS:return False
+        if power=="growth" and all(c["mass"]>=MAX_MASS for c in p["cells"]):return False
+        infinite=self.infinite(p,power)
         if not infinite and p["inventory"][power]<=0:return False
         if not infinite:p["inventory"][power]-=1
-        p["last_power"]=now;p["powers"][power]=0. if infinite else POWER_COOLDOWNS[power];p["effects"][power]=POWER_DURATION[power]
+        p["last_power"]=now;p["powers"][power]=0. if infinite else config["cooldown"];p["effects"][power]=config["duration"]
         if power=="pulse":
             for q in self.players.values():
                 if q is p or self.friendly(p,q) or q["effects"]["shield"]>0:continue
                 for c in q["cells"]:
                     dx,dy=c["x"]-p["x"],c["y"]-p["y"];d=math.hypot(dx,dy)
                     if .1<d<radius(p["score"])+135:c["vx"]+=dx/d*430;c["vy"]+=dy/d*430
+        elif power=="recombine":
+            # Remove the split waiting period. Movement pulls cells together quickly.
+            for c in p["cells"]:c["merge"]=0.;c["vx"]=0.;c["vy"]=0.
+        elif power=="fusion":
+            # Consolidate our cells at their weighted center, keeping the total mass.
+            total=sum(c["mass"] for c in p["cells"]);r=radius(total)
+            p["cells"]=[make_cell(total,clamp(p["x"],r,WIDTH-r),clamp(p["y"],r,HEIGHT-r))]
+        elif power=="growth":
+            # Add 25% of current mass (minimum 30) to the cell with room.
+            amount=max(30,round(p["score"]*.25))
+            for c in sorted(p["cells"],key=lambda c:c["mass"]):
+                added=min(amount,MAX_MASS-c["mass"]);c["mass"]+=added;amount-=added
+                if not amount:break
+        elif power=="frost":
+            for q in self.players.values():
+                if q is p or self.friendly(p,q) or q["effects"]["shield"]>0 or q["effects"]["cleanse"]>0:continue
+                if any(dist(a,b)<radius(a["mass"])+radius(b["mass"])+160 for a in p["cells"] for b in q["cells"]):
+                    q["slowed"]=max(q["slowed"],config["duration"])
+        elif power=="cleanse":
+            p["slowed"]=0.
         self.sync(p);return True
     def split_cell(self,p,c,angle,forced=False):
         if len(p["cells"])>=self.rules["max_cells"] or c["mass"]<BASE*2 or (not forced and not self.rules["allow_split"]):return False
@@ -115,15 +154,16 @@ class Arena:
                 dx,dy=o["x"]-p["x"],o["y"]-p["y"];d=max(1,math.hypot(dx,dy));p["dx"],p["dy"]=dx/d,dy/d
             elif now-p["last_input"]>.6:p["dx"]=p["dy"]=0.
             for k in POWER_COST:p["powers"][k]=max(0,p["powers"][k]-dt);p["effects"][k]=max(0,p["effects"][k]-dt)
+            p["slowed"]=max(0,p["slowed"]-dt)
             for c in list(p["cells"]):
                 r=radius(c["mass"]);c["merge"]=max(0,c["merge"]-dt);c["portal"]=max(0,c["portal"]-dt)
-                speed=240*self.rules["movement_multiplier"]*max(.24,(BASE/c["mass"])**.24)*(.75 if p["bot"] else 1)*(1.85 if p["effects"]["boost"]>0 else 1)
+                speed=240*self.rules["movement_multiplier"]*max(.24,(BASE/c["mass"])**.24)*(.75 if p["bot"] else 1)*(1.85 if p["effects"]["boost"]>0 else (1.65 if p["effects"]["speed"]>0 else 1))*(.22 if p["slowed"]>0 else 1)
                 c["x"]=clamp(c["x"]+(p["dx"]*speed+c["vx"])*dt,r,WIDTH-r);c["y"]=clamp(c["y"]+(p["dy"]*speed+c["vy"])*dt,r,HEIGHT-r)
                 c["vx"]*=.90;c["vy"]*=.90
                 if c["merge"]<=0 and len(p["cells"])>1:
                     dx,dy=p["x"]-c["x"],p["y"]-c["y"];d=math.hypot(dx,dy)
                     if d>1:
-                        step=min(d,85*dt);c["x"]+=dx/d*step;c["y"]+=dy/d*step
+                        step=min(d,(950 if p["effects"]["recombine"]>0 else 85)*dt);c["x"]+=dx/d*step;c["y"]+=dy/d*step
                 reach=r+(85 if p["effects"]["magnet"]>0 else 5)
                 for gx in range(int((c["x"]-reach)//pitch),int((c["x"]+reach)//pitch)+1):
                     for gy in range(int((c["y"]-reach)//pitch),int((c["y"]+reach)//pitch)+1):
@@ -148,7 +188,7 @@ class Arena:
                 if a not in p["cells"]:continue
                 for b in list(p["cells"])[p["cells"].index(a)+1:]:
                     dx,dy=b["x"]-a["x"],b["y"]-a["y"];d=math.hypot(dx,dy);ra,rb=radius(a["mass"]),radius(b["mass"])
-                    if a["merge"]==b["merge"]==0 and d<(ra+rb)*1.025:
+                    if a["merge"]==b["merge"]==0 and a["mass"]+b["mass"]<=MAX_MASS and d<(ra+rb)*1.025:
                         m=a["mass"]+b["mass"];a["x"]=(a["x"]*a["mass"]+b["x"]*b["mass"])/m;a["y"]=(a["y"]*a["mass"]+b["y"]*b["mass"])/m
                         a["mass"]=min(MAX_MASS,m);p["cells"].remove(b)
                     elif d<ra+rb:
@@ -170,7 +210,7 @@ class Arena:
                             if small is a:break
         for p in players:
             if not p["cells"]:
-                x,y=spawn();p["cells"]=[make_cell(BASE,x,y)];p["effects"]["shield"]=3.;p["respawns"]+=1
+                x,y=spawn();p["cells"]=[make_cell(BASE,x,y)];p["effects"]["shield"]=3.;p["slowed"]=0.;p["respawns"]+=1
             for c in p["cells"]:
                 r=radius(c["mass"]);c["x"]=clamp(c["x"],r,WIDTH-r);c["y"]=clamp(c["y"],r,HEIGHT-r)
             self.sync(p)
@@ -178,14 +218,14 @@ class Arena:
     def snapshot(self):
         public=[]
         for p in self.players.values():
-            v={k:p[k] for k in ("id","name","x","y","score","color","bot","team","effects","respawns")}
+            v={k:p[k] for k in ("id","name","x","y","score","color","bot","team","effects","respawns","slowed")}
             v["cells"]=[{"id":c["id"],"x":round(c["x"],1),"y":round(c["y"],1),"mass":round(c["mass"]),"radius":round(radius(c["mass"]),1),"merge":round(c["merge"],1)} for c in p["cells"]]
             public.append(v)
         return {"type":"state","players":public,"orbs":list(self.orbs.values()),
             "pellets":[{k:o[k] for k in ("id","x","y","value","color")} for o in self.pellets.values()],
             "viruses":self.viruses if self.rules["viruses_enabled"] else [],"portals":self.portals if self.rules["portals_enabled"] else [],
             "frame":self.frame,"humans":len(self.clients),"chat":self.chat[-20:],
-            "rules":{k:self.rules[k] for k in ("unlimited_boost","unlimited_powers","unlimited_coins","max_cells","allow_split","allow_eject","chat_enabled","teams_enabled")}}
+            "rules":{k:self.rules[k] for k in ("unlimited_boost","unlimited_powers","unlimited_coins","max_cells","allow_split","allow_eject","chat_enabled","teams_enabled","power_config")}}
     async def run(self):
         loop=asyncio.get_running_loop();next_tick=loop.time()
         while True:
@@ -195,7 +235,7 @@ class Arena:
                 async def send(pid,ws):
                     p=self.players.get(pid)
                     if not p:return
-                    packet=dict(common);packet["self"]={k:p[k] for k in ("inventory","coins","powers","effects","cooldown")}
+                    packet=dict(common);packet["self"]={k:p[k] for k in ("inventory","coins","powers","effects","cooldown","slowed")};packet["self"]["infinite"]={k:self.infinite(p,k) for k in POWER_COST}
                     view=max(1600,min(3500,850+radius(p["score"])*5))
                     for key in ("orbs","pellets"):packet[key]=[o for o in common[key] if abs(o["x"]-p["x"])<view and abs(o["y"]-p["y"])<view]
                     try:await asyncio.wait_for(ws.send_str(json.dumps(packet,separators=(",",":"))),timeout=.18)

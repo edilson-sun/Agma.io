@@ -5,12 +5,12 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#0c1426">
 <title>Órbita Arena</title>
-<link rel="stylesheet" href="/assets/style.css?v=4">
-<script defer src="/assets/client.js?v=4"></script>
+<link rel="stylesheet" href="/assets/style.css?v=5">
+<script defer src="/assets/client.js?v=5"></script>
 </head>
 <body>
 <header>
-  <div class="brand"><span class="brand-mark">✳</span><span>ÓRBITA <b>ARENA</b></span><span class="version">v0.4</span></div>
+  <div class="brand"><span class="brand-mark">✳</span><span>ÓRBITA <b>ARENA</b></span><span class="version">v0.5</span></div>
   <div class="connection"><i id="connection-dot"></i><span id="status" role="status">Comprobando servidor…</span></div>
 </header>
 <main>
@@ -42,8 +42,15 @@
       <button type="button" data-power="shield" title="Protección temporal"><span class="power-icon">⬡</span><b>Escudo</b><small>2</small><i>Listo</i><em></em></button>
       <button type="button" data-power="magnet" title="Recolecta energía a mayor distancia"><span class="power-icon">◎</span><b>Imán</b><small>3</small><i>Listo</i><em></em></button>
       <button type="button" data-power="pulse" title="Aparta a jugadores cercanos"><span class="power-icon">◉</span><b>Pulso</b><small>4</small><i>Listo</i><em></em></button>
+      <button type="button" data-power="speed" title="Velocidad sostenida"><span class="power-icon">»</span><b>Speed</b><small>5</small><i>Listo</i><em></em></button>
+      <button type="button" data-power="recombine" title="Reagrupa tus células sin esperar el temporizador"><span class="power-icon">⤧</span><b>Recombine</b><small>6</small><i>Listo</i><em></em></button>
+      <button type="button" data-power="fusion" title="Fusiona instantáneamente tus células si caben en una"><span class="power-icon">⊙</span><b>Fusión</b><small>7</small><i>Listo</i><em></em></button>
+      <button type="button" data-power="growth" title="Incrementa tu masa"><span class="power-icon">✚</span><b>Masa</b><small>8</small><i>Listo</i><em></em></button>
+      <button type="button" data-power="frost" title="Ralentiza rivales cercanos"><span class="power-icon">❄</span><b>Crio</b><small>9</small><i>Listo</i><em></em></button>
+      <button type="button" data-power="cleanse" title="Elimina y previene la ralentización temporal"><span class="power-icon">◇</span><b>Liberación</b><small>0</small><i>Listo</i><em></em></button>
     </div>
     <div id="cell-actions" class="cell-actions" hidden><button data-action="split">Dividir · Espacio</button><button data-action="eject">Expulsar · E</button></div>
+    <div id="power-feedback" class="power-feedback" role="status" hidden></div>
     <div class="map-hint" id="map-hint" hidden>✳ Esporas · ◎ Portales</div>
   </section>
   <aside>
@@ -54,7 +61,7 @@
     <div class="aside-bottom">
       <div class="eyebrow">CONTROLES</div>
       <div class="control"><span>Movimiento</span><kbd>Ratón / WASD</kbd></div>
-      <div class="control"><span>Habilidades</span><kbd>1 – 4</kbd></div>
+      <div class="control"><span>Habilidades</span><kbd>1 – 0</kbd></div>
       <div class="control"><span>Dividir / expulsar</span><kbd>Espacio / E</kbd></div><div class="control"><span>Teléfono</span><span>Arrastra para moverte</span></div>
       <button id="leave" hidden>Salir de la partida</button>
     </div>

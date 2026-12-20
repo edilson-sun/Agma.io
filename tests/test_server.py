@@ -3,7 +3,7 @@ import math
 import unittest
 from aiohttp.test_utils import TestClient, TestServer
 from server import create_app, ARENA, Arena
-from engine import BASE, radius
+from engine import BASE, radius, POWER_COST, MAX_MASS, make_cell, migrate_account
 
 
 class TestArena(unittest.IsolatedAsyncioTestCase):
@@ -39,7 +39,9 @@ class TestArena(unittest.IsolatedAsyncioTestCase):
             a.accounts["a"]={"name":"A","salt":b"1234","digest":b"5678","banned":True,"allowed":False,"coins":30,"inventory":{"boost":5}}
             store.save(a)
             b=Arena(0);store.load(b)
-            self.assertEqual(b.accounts,a.accounts)
+            self.assertEqual(b.accounts["a"]["inventory"]["boost"],5)
+            self.assertEqual(set(b.accounts["a"]["inventory"]),set(POWER_COST))
+            self.assertTrue(b.accounts["a"]["banned"])
             self.assertTrue(b.rules["unlimited_coins"])
 
     async def test_http_and_private_room(self):
@@ -98,7 +100,7 @@ class TestArena(unittest.IsolatedAsyncioTestCase):
     async def test_new_powers_and_health(self):
         health=await self.client.get("/health")
         data=await health.json()
-        self.assertEqual(data["version"],"0.4")
+        self.assertEqual(data["version"],"0.5")
         self.assertTrue(data["room_code_required"])
         a,aid=await self.join("Nave")
         arena=self.app[ARENA]
@@ -191,6 +193,61 @@ class TestArena(unittest.IsolatedAsyncioTestCase):
         res=await self.client.post("/api/admin/rules",headers=h,json={"unlimited_coins":True,"max_cells":4,"viruses_enabled":False})
         self.assertEqual(res.status,200)
         self.assertFalse(arena.rules["viruses_enabled"])
+        await ws.close()
+
+    def test_recombine_and_fusion(self):
+        arena=Arena(0);p=arena.players[arena.add_player("Celdas")]
+        p["cells"]=[make_cell(100,1600,1700,merge=9),make_cell(140,1960,1700,merge=9)]
+        arena.sync(p)
+        self.assertTrue(arena.use_power(p,"recombine"))
+        self.assertEqual(p["inventory"]["recombine"],4)
+        self.assertTrue(all(c["merge"]==0 for c in p["cells"]))
+        # Actual fast reunion, without particle collection or obstacles interfering.
+        for o in arena.orbs.values():o.update(x=100,y=100)
+        for _ in range(30):arena.update(.04)
+        self.assertEqual(len(p["cells"]),1)
+        self.assertEqual(p["score"],240)
+        p["cells"]=[make_cell(100,1700,1700,merge=9),make_cell(140,1900,1700,merge=9)]
+        arena.sync(p);p["last_power"]=0
+        self.assertTrue(arena.use_power(p,"fusion"))
+        self.assertEqual(len(p["cells"]),1);self.assertEqual(p["score"],240)
+        p["last_power"]=0;p["powers"]["fusion"]=0
+        self.assertFalse(arena.use_power(p,"fusion"))
+        self.assertEqual(p["inventory"]["fusion"],4)
+
+    def test_speed_frost_cleanse_growth(self):
+        a=Arena(0);p=a.players[a.add_player("Uno")];q=a.players[a.add_player("Dos")]
+        ally=a.players[a.add_player("Aliado",team="aurora")];p["team"]="aurora"
+        for data,x in ((p,2000),(q,2180),(ally,2150)):
+            data["cells"][0].update(x=x,y=2100,mass=100);a.sync(data)
+        for orb in a.orbs.values():orb.update(x=100,y=100)
+        self.assertTrue(a.use_power(p,"speed"));p["dx"]=1
+        before=p["x"];a.update(.04);fast=p["x"]-before
+        p["effects"]["speed"]=0.;before=p["x"];a.update(.04)
+        self.assertGreater(fast,p["x"]-before)
+        p["last_power"]=0;self.assertTrue(a.use_power(p,"frost"))
+        self.assertGreater(q["slowed"],0);self.assertEqual(ally["slowed"],0)
+        self.assertTrue(a.use_power(q,"cleanse"));self.assertEqual(q["slowed"],0)
+        p["last_power"]=0;p["powers"]["frost"]=0
+        self.assertTrue(a.use_power(p,"frost"));self.assertEqual(q["slowed"],0)
+        p["last_power"]=0;before=p["score"];self.assertTrue(a.use_power(p,"growth"));self.assertGreater(p["score"],before)
+
+    async def test_power_configuration_and_personal_infinite(self):
+        ws,pid=await self.join("Poderoso")
+        a=self.app[ARENA];p=a.players[pid];h={"Authorization":"Bearer test-admin"}
+        res=await self.client.post("/api/admin/rules",headers=h,json={"power_config":{"speed":{"enabled":False,"duration":9,"cooldown":2,"price":3}}})
+        self.assertEqual(res.status,200);self.assertFalse(a.use_power(p,"speed"))
+        res=await self.client.post("/api/admin/rules",headers=h,json={"power_config":{"speed":{"enabled":True}}})
+        self.assertEqual(res.status,200)
+        res=await self.client.post("/api/admin/account",headers=h,json={"id":"poderoso","action":"grant_powers","power":"speed","amount":6})
+        self.assertEqual(res.status,200);self.assertEqual(p["inventory"]["speed"],11);self.assertEqual(p["inventory"]["shield"],5)
+        res=await self.client.post("/api/admin/account",headers=h,json={"id":"poderoso","action":"infinite_on"})
+        self.assertEqual(res.status,200)
+        await ws.send_json({"type":"input","dx":0,"dy":0,"power":"speed"})
+        await asyncio.sleep(.12)
+        self.assertEqual(p["inventory"]["speed"],11);self.assertEqual(p["powers"]["speed"],0);self.assertGreater(p["effects"]["speed"],8)
+        res=await self.client.post("/api/admin/rules",headers=h,json={"power_config":{"speed":{"duration":-1}}})
+        self.assertEqual(res.status,400)
         await ws.close()
 
     async def test_collection_and_boost(self):

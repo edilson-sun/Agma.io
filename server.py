@@ -15,7 +15,7 @@ from aiohttp import web, WSMsgType
 ROOT = Path(__file__).resolve().parent
 from storage import Storage
 from engine import (Arena, WIDTH, HEIGHT, TICK, MAX_PLAYERS, POWER_COOLDOWNS,
-                    POWER_COST, TEAMS, clamp, new_inventory)
+                    POWER_COST, POWER_NAMES, TEAMS, clamp, new_inventory, migrate_account)
 
 ARENA = web.AppKey("arena", Arena)
 CONFIG = web.AppKey("config", dict)
@@ -69,7 +69,7 @@ async def index(request):
 
 async def health(request):
     arena = request.app[ARENA]
-    return web.json_response({"status": "ok", "version": "0.4", "game": "orbita", "players": len(arena.clients), "capacity": MAX_PLAYERS, "teams_enabled": arena.rules["teams_enabled"], "room_code_required": bool(request.app[CONFIG]["room_code"])}, headers={"Cache-Control":"no-store"})
+    return web.json_response({"status": "ok", "version": "0.5", "game": "orbita", "players": len(arena.clients), "capacity": MAX_PLAYERS, "teams_enabled": arena.rules["teams_enabled"], "room_code_required": bool(request.app[CONFIG]["room_code"])}, headers={"Cache-Control":"no-store"})
 
 
 def check_origin(request):
@@ -94,14 +94,14 @@ async def admin_page(request):
 def account_rows(arena):
     sessions = {p["account_id"]: p for p in arena.players.values() if p["account_id"]}
     return [{"id": k, "name": a["name"], "banned": a["banned"], "allowed": a["allowed"],
-             "online": k in sessions, "energy": sessions[k]["score"] if k in sessions else None, "coins": a["coins"], "inventory": a["inventory"]}
+             "online": k in sessions, "energy": sessions[k]["score"] if k in sessions else None, "coins": a["coins"], "inventory": a["inventory"], "infinite_powers":a.get("infinite_powers",False)}
             for k, a in arena.accounts.items()]
 
 
 async def admin_state(request):
     check_admin(request)
     arena = request.app[ARENA]
-    return web.json_response({"rules": arena.rules, "accounts": account_rows(arena),
+    return web.json_response({"rules": arena.rules, "accounts": account_rows(arena), "power_names":POWER_NAMES,
                               "players": len(arena.clients), "capacity": MAX_PLAYERS},
                              headers={"Cache-Control": "no-store"})
 
@@ -133,6 +133,18 @@ async def admin_rules(request):
     for key, value in data.items():
         if key in ("open_registration", "unlimited_boost", "unlimited_powers", "unlimited_coins", "allow_split", "allow_eject", "viruses_enabled", "portals_enabled", "teams_enabled", "chat_enabled") and type(value) is bool:
             rules[key] = value
+        elif key == "power_config" and isinstance(value,dict):
+            config={k:dict(v) for k,v in arena.rules["power_config"].items()}
+            for power,opts in value.items():
+                if power not in POWER_COST or not isinstance(opts,dict):
+                    raise web.HTTPBadRequest(text="Poder inválido")
+                for key2,v in opts.items():
+                    if key2=="enabled" and type(v) is bool:pass
+                    elif key2 in ("duration","cooldown") and type(v) in (int,float) and math.isfinite(v) and (0.1 if key2=="duration" else 0)<=v<=120:pass
+                    elif key2=="price" and type(v) is int and 0<=v<=100000:pass
+                    else:raise web.HTTPBadRequest(text="Configuración de poder inválida")
+                    config[power][key2]=v
+            rules[key]=config
         elif key == "admission" and value in ("everyone", "allowlist"):
             rules[key] = value
         elif key == "max_cells" and type(value) is int and 1 <= value <= 8:
@@ -149,11 +161,10 @@ async def admin_rules(request):
             raise web.HTTPBadRequest(text=f"Regla inválida: {key}")
     arena.rules = rules
     for p in arena.players.values():
-        if rules["unlimited_powers"]:
-            for power in POWER_COOLDOWNS:
-                p["powers"][power] = 0
-        elif rules["unlimited_boost"]:
-            p["powers"]["boost"] = 0
+        for power in POWER_COOLDOWNS:
+            if arena.infinite(p,power):p["powers"][power]=0
+            if not rules["power_config"][power]["enabled"]:p["effects"][power]=0
+        if not rules["power_config"]["frost"]["enabled"]:p["slowed"]=0
         p["cooldown"] = p["powers"]["boost"]
     if rules["admission"] == "allowlist":
         for k, a in list(arena.accounts.items()):
@@ -198,11 +209,21 @@ async def admin_account(request):
         account["coins"] = min(1_000_000_000, account["coins"] + amount)
         for p in arena.players.values():
             if p["account_id"] == key: p["coins"] = account["coins"]
+    elif action == "infinite_on" or action == "infinite_off":
+        account["infinite_powers"]=action=="infinite_on"
+        if account["infinite_powers"]:
+            for p in arena.players.values():
+                if p["account_id"]==key:
+                    for power in POWER_COST:p["powers"][power]=0
     elif action == "grant_powers":
         amount = data.get("amount")
         if type(amount) is not int or not 0 <= amount <= 9999:
             raise web.HTTPBadRequest(text="Cantidad inválida")
-        for power in POWER_COST: account["inventory"][power] = min(9999, account["inventory"][power] + amount)
+        selected=data.get("power")
+        if selected is not None and (not isinstance(selected,str) or selected not in POWER_COST):
+            raise web.HTTPBadRequest(text="Poder inválido")
+        for power in ([selected] if selected else POWER_COST):
+            account["inventory"][power] = min(9999, account["inventory"][power] + amount)
     else:
         raise web.HTTPBadRequest(text="Acción no reconocida")
     save(request.app)
@@ -227,7 +248,7 @@ async def account_login(arena, name, password):
     if existing and not secrets.compare_digest(digest, existing["digest"]):
         return None, "Credenciales incorrectas."
     if not existing:
-        existing = {"name": name, "salt": salt, "digest": digest, "banned":False, "allowed":False, "inventory":new_inventory(), "coins":arena.rules["starting_coins"]}
+        existing = {"name": name, "salt": salt, "digest": digest, "banned":False, "allowed":False, "inventory":new_inventory(), "coins":arena.rules["starting_coins"], "infinite_powers":False}
         arena.accounts[key] = existing
     if existing["banned"]:
         return None, "Cuenta suspendida."
@@ -284,7 +305,7 @@ async def socket(request):
         pending = False
         # Send the welcome message before this client can receive broadcasts.
         await ws.send_json({"type": "welcome", "id": pid, "world": {"width": WIDTH, "height": HEIGHT},
-                            "maxPlayers": MAX_PLAYERS, "tickRate": round(1/TICK), "prices": POWER_COST})
+                            "maxPlayers": MAX_PLAYERS, "tickRate": round(1/TICK), "prices": {k:v["price"] for k,v in arena.rules["power_config"].items()}})
         arena.clients[pid] = ws
         last_update = 0.0
         last_ping = 0.0
